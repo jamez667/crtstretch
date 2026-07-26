@@ -14,14 +14,18 @@ const P = gl.createProgram();
 const sh = (t, src) => { const o = gl.createShader(t); gl.shaderSource(o, src); gl.compileShader(o); gl.attachShader(P, o); };
 sh(gl.VERTEX_SHADER, `attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0,1);}`);
 sh(gl.FRAGMENT_SHADER, `precision mediump float;varying vec2 v;uniform sampler2D t;uniform float k;
+  uniform vec2 m, res;   // m = pointer, in the same warped uv space as the screen
   void main(){
     vec2 q = v*2.-1.;
-    q *= 1. + k*dot(q,q);   // barrel — keep in sync with warp() below
+    q *= 1. + k*dot(q,q);   // barrel — keep in sync with warp() in JS
     vec2 uv = q*.5+.5;
     if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))){gl_FragColor=vec4(0,0,0,1);return;}
     vec3 col = texture2D(t,vec2(uv.x,1.-uv.y)).rgb;
     col *= 1.-.15*dot(q,q)*dot(q,q);   // vignette
     col *= .85+.15*sin(uv.y*1400.);   // scanlines
+    // Crosshair drawn here, not in the texture, so it tracks with zero frames of lag.
+    vec2 d = abs(uv-m)*res;            // distance in device pixels, along the curve
+    if(min(d.x,d.y)<=1. && max(d.x,d.y)<=14.) col = vec3(1.,1.,.2);
     gl_FragColor = vec4(col,1.);
   }`);
 gl.linkProgram(P); gl.useProgram(P);
@@ -38,39 +42,49 @@ const BTNS = [['TOP LEFT',0,0],['TOP RIGHT',1,0],['BOT LEFT',0,1],['BOT RIGHT',1
   .map(([label, ax, ay]) => ({label, x: M+ax*(W-2*M-BW), y: M+ay*(H-2*M-BH)}));
 
 // Same forward warp as the shader, so the cursor lands on the texel it's over.
+const uM = gl.getUniformLocation(P, 'm'), uRes = gl.getUniformLocation(P, 'res');
 addEventListener('mousemove', e => {
   const r = c.getBoundingClientRect();
   const qx = (e.clientX-r.left)/r.width*2-1, qy = 1-(e.clientY-r.top)/r.height*2;
   const k = 1 + CURVE*(qx*qx + qy*qy);
-  mx = (qx*k*.5+.5)*W; my = (1-(qy*k*.5+.5))*H;
+  const u = qx*k*.5+.5, w = qy*k*.5+.5;   // GL space, Y up — matches uv in the shader
+  mx = u*W; my = (1-w)*H;                 // texture space, Y down — for hit-testing
   hot = BTNS.find(b => mx>b.x && mx<b.x+BW && my>b.y && my<b.y+BH) || null;
+  gl.uniform2f(uM, u, w);
+  draw();   // repaint now rather than waiting for the next frame
 });
-addEventListener('mousedown', () => { if (hot) msg = hot.label + ' PRESSED'; });
-
-const resize = () => { c.width = innerWidth; c.height = innerHeight; gl.viewport(0, 0, c.width, c.height); };
-addEventListener('resize', resize); resize();
+addEventListener('mousedown', () => { if (hot) { msg = hot.label + ' PRESSED'; draw(); } });
 
 x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 2;
-(function loop() {
-  x.fillStyle = '#0a1408'; x.fillRect(0, 0, W, H);
-  x.fillStyle = '#4f7'; x.font = 'bold 64px monospace';
-  x.fillText('HELLO, CRT', W/2, 320);
-  x.fillStyle = '#3b6'; x.font = '28px monospace';
-  x.fillText(msg || 'the cursor rides the curve', W/2, 385);
+let last = null;   // repaint the texture only when its contents actually change
 
-  x.font = 'bold 22px monospace';
-  for (const b of BTNS) {
-    x.fillStyle = b === hot ? '#4f7' : '#132'; x.strokeStyle = '#4f7';
-    x.fillRect(b.x, b.y, BW, BH); x.strokeRect(b.x, b.y, BW, BH);
-    x.fillStyle = b === hot ? '#0a1408' : '#4f7';
-    x.fillText(b.label, b.x + BW/2, b.y + BH/2);
+const resize = () => {
+  c.width = innerWidth; c.height = innerHeight;
+  gl.viewport(0, 0, c.width, c.height); gl.uniform2f(uRes, c.width, c.height);
+  last = null; draw();   // context state reset by the resize, so force a re-upload
+};
+addEventListener('resize', resize); resize();
+
+function draw() {
+  const state = (hot ? hot.label : '') + msg;
+  if (state !== last) {
+    last = state;
+    x.fillStyle = '#0a1408'; x.fillRect(0, 0, W, H);
+    x.fillStyle = '#4f7'; x.font = 'bold 64px monospace';
+    x.fillText('HELLO, CRT', W/2, 320);
+    x.fillStyle = '#3b6'; x.font = '28px monospace';
+    x.fillText(msg || 'the cursor rides the curve', W/2, 385);
+
+    x.font = 'bold 22px monospace';
+    for (const b of BTNS) {
+      x.fillStyle = b === hot ? '#4f7' : '#132'; x.strokeStyle = '#4f7';
+      x.fillRect(b.x, b.y, BW, BH); x.strokeRect(b.x, b.y, BW, BH);
+      x.fillStyle = b === hot ? '#0a1408' : '#4f7';
+      x.fillText(b.label, b.x + BW/2, b.y + BH/2);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, s);
   }
-
-  x.strokeStyle = '#ff0'; x.beginPath();
-  x.moveTo(mx-14, my); x.lineTo(mx+14, my); x.moveTo(mx, my-14); x.lineTo(mx, my+14); x.stroke();
-
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, s);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  requestAnimationFrame(loop);
-})();
+}
+draw();
 </script>
