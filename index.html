@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>CRT</title>
+<style>canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none}</style>
+<canvas id=c></canvas>
+<script>
+const gl = c.getContext('webgl'), CURVE = .25, W = 1024, H = 768;
+
+// All screen content is drawn flat here; the shader curves it.
+const s = Object.assign(document.createElement('canvas'), {width: W, height: H});
+const x = s.getContext('2d');
+let mx = W/2, my = H/2, hot = null, msg = '';
+
+const P = gl.createProgram();
+const sh = (t, src) => { const o = gl.createShader(t); gl.shaderSource(o, src); gl.compileShader(o); gl.attachShader(P, o); };
+sh(gl.VERTEX_SHADER, `attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0,1);}`);
+sh(gl.FRAGMENT_SHADER, `precision mediump float;varying vec2 v;uniform sampler2D t;uniform float k;
+  void main(){
+    vec2 q = v*2.-1.;
+    q *= 1. + k*dot(q,q);   // barrel — keep in sync with warp() below
+    vec2 uv = q*.5+.5;
+    if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))){gl_FragColor=vec4(0,0,0,1);return;}
+    vec3 col = texture2D(t,vec2(uv.x,1.-uv.y)).rgb;
+    col *= 1.-.15*dot(q,q)*dot(q,q);   // vignette
+    col *= .85+.15*sin(uv.y*1400.);   // scanlines
+    gl_FragColor = vec4(col,1.);
+  }`);
+gl.linkProgram(P); gl.useProgram(P);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.uniform1f(gl.getUniformLocation(P, 'k'), CURVE);
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+for (const p of ['MIN_FILTER','MAG_FILTER']) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+p], gl.LINEAR);
+for (const p of ['WRAP_S','WRAP_T']) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+p], gl.CLAMP_TO_EDGE);
+
+const M = 24, BW = 220, BH = 64;
+const BTNS = [['TOP LEFT',0,0],['TOP RIGHT',1,0],['BOT LEFT',0,1],['BOT RIGHT',1,1],['CENTER',.5,.68]]
+  .map(([label, ax, ay]) => ({label, x: M+ax*(W-2*M-BW), y: M+ay*(H-2*M-BH)}));
+
+// Same forward warp as the shader, so the cursor lands on the texel it's over.
+addEventListener('mousemove', e => {
+  const r = c.getBoundingClientRect();
+  const qx = (e.clientX-r.left)/r.width*2-1, qy = 1-(e.clientY-r.top)/r.height*2;
+  const k = 1 + CURVE*(qx*qx + qy*qy);
+  mx = (qx*k*.5+.5)*W; my = (1-(qy*k*.5+.5))*H;
+  hot = BTNS.find(b => mx>b.x && mx<b.x+BW && my>b.y && my<b.y+BH) || null;
+});
+addEventListener('mousedown', () => { if (hot) msg = hot.label + ' PRESSED'; });
+
+const resize = () => { c.width = innerWidth; c.height = innerHeight; gl.viewport(0, 0, c.width, c.height); };
+addEventListener('resize', resize); resize();
+
+x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 2;
+(function loop() {
+  x.fillStyle = '#0a1408'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#4f7'; x.font = 'bold 64px monospace';
+  x.fillText('HELLO, CRT', W/2, 320);
+  x.fillStyle = '#3b6'; x.font = '28px monospace';
+  x.fillText(msg || 'the cursor rides the curve', W/2, 385);
+
+  x.font = 'bold 22px monospace';
+  for (const b of BTNS) {
+    x.fillStyle = b === hot ? '#4f7' : '#132'; x.strokeStyle = '#4f7';
+    x.fillRect(b.x, b.y, BW, BH); x.strokeRect(b.x, b.y, BW, BH);
+    x.fillStyle = b === hot ? '#0a1408' : '#4f7';
+    x.fillText(b.label, b.x + BW/2, b.y + BH/2);
+  }
+
+  x.strokeStyle = '#ff0'; x.beginPath();
+  x.moveTo(mx-14, my); x.lineTo(mx+14, my); x.moveTo(mx, my-14); x.lineTo(mx, my+14); x.stroke();
+
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, s);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(loop);
+})();
+</script>
